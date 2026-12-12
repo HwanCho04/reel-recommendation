@@ -1,0 +1,28 @@
+check,value
+Interactions (raw rows),4044900
+Interactions (after cleaning),4044900
+Users,90178
+Videos,125018
+Weeks,27
+Train / val / test rows,3720328 / 170111 / 154461
+Interaction density (%),0.0359
+Mean interactions per user,44.9
+Median interactions per user,20
+Mean interactions per video,32.4
+Median interactions per video,3
+Missing values (any column),0
+Exact duplicate rows,0
+Repeat views (same user-video),0
+Rows with missing duration,0
+Rows with zero duration,0
+Rows at timespent cap (255 s),3454
+like rate (%),2.842
+dislike rate (%),0.03
+share rate (%),0.631
+bookmark rate (%),0.108
+click_on_author rate (%),0.205
+open_comments rate (%),1.19
+Median watch ratio,0.451
+Views with watch ratio >= 0.5 (%),48.7
+Views watched to the end (%),31.35
+Videos with an embedding (%),100.0

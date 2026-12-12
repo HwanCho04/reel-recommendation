@@ -1,0 +1,352 @@
+\documentclass[conference]{IEEEtran}
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{url}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta}
+
+\begin{document}
+
+\title{What Does Watch Time Add? A Hybrid Recommender for Short-Form Video Personalization}
+
+\author{\IEEEauthorblockN{Hwan Cho}
+\IEEEauthorblockA{University of Michigan\\
+hwancho@umich.edu}}
+
+\maketitle
+
+\begin{abstract}
+Short-form video platforms observe how long people watch every video, yet only a small fraction of
+viewers ever press like. This imbalance raises a practical question: can watch time stand in for
+missing explicit feedback, and can content features fill the gaps that interaction data leave behind?
+We study both on a chronological split of the VK-LSVD dataset, holding a matrix factorization model
+fixed while varying its training signal, and then blending it with an embedding-based content model.
+Watch time proves most valuable where likes are absent: adding it to likes raises NDCG@10, a standard ranking-accuracy metric, by 30\%,
+and nearly triples accuracy for users who never like anything. Content features play a similar role
+at the sparse end of the data, helping users with little history and surfacing long-tail videos that
+collaborative filtering ignores, which makes the hybrid the strongest model overall at more than twice
+the accuracy of recent popularity. Every gain, however, depends on recency: without restricting
+candidates to videos still in circulation, personalized accuracy roughly halves and loses its
+advantage over simply showing what was popular last week.
+\end{abstract}
+
+\begin{IEEEkeywords}
+recommender systems, implicit feedback, matrix factorization, short-form video, hybrid recommendation
+\end{IEEEkeywords}
+
+\section{Introduction}
+Short-form video platforms such as TikTok, Instagram Reels, and YouTube Shorts rank content from
+behavioral signals rather than ratings. These signals come in two kinds: \emph{explicit feedback},
+where a user deliberately states an opinion (a like, share, or bookmark), and \emph{implicit
+feedback}, which is inferred from behavior such as watch time. Watch time is recorded for every view,
+while explicit signals occur on only a few percent of views. Recommenders typically follow one of two
+strategies. \emph{Collaborative filtering} (CF) recommends videos that users with similar histories
+engaged with, while \emph{content-based filtering} recommends videos whose features resemble those a
+user already watched; a \emph{hybrid} combines the two. How to combine these signals, and whether
+content features help where interactions are sparse, are open practical questions.
+
+A standard CF approach is matrix factorization, which represents each user and each video as a short
+vector of learned \emph{latent factors}, so that the dot product of a user's vector and a video's vector
+predicts how much the user will like the video. Hu et al.~\cite{hu2008} adapted this to implicit
+feedback such as views, where the absence of an interaction is not a clear negative. Their model treats
+every interaction as a sign of \emph{preference} and uses engagement strength as \emph{confidence} in
+that preference. It is fit by alternating least squares (ALS): holding the video vectors fixed, each
+user's vector is solved directly as the one that minimizes squared prediction error (a
+least-squares solution); then the roles swap, and the two steps repeat
+until convergence. We refer to this implicit-feedback model as ALS (often written iALS) throughout.
+Takács et al.~\cite{takacs2011} showed
+that conjugate-gradient solvers, which approximate these solutions iteratively instead of computing
+them exactly, make ALS training efficient, and Rendle et
+al.~\cite{rendle2022} showed that a well-tuned ALS remains competitive with recent, more complex
+models. At industrial scale, Covington et al.~\cite{covington2016} split YouTube recommendation into
+\emph{candidate generation}, which shortlists a few hundred videos, and a separate ranking stage. Engagement time has long served as implicit feedback:
+Yi et al.~\cite{yi2014} normalized \emph{dwell time} (time spent on an item) across devices and
+incorporated it into learning-to-rank models, which are trained to order items, and into CF models, and Zhan et al.~\cite{zhan2022} showed that raw watch time is
+confounded by video duration (longer videos collect more watch time regardless of interest), which motivates duration-normalized signals such as the watch ratio
+used here. State-of-the-art recommenders increasingly model the order of a user's interactions with
+\emph{self-attention}, a neural-network mechanism that learns which past interactions matter most for
+predicting the next one, as in SASRec~\cite{kang2018} and BERT4Rec~\cite{sun2019}. We deliberately hold a
+standard ALS model fixed instead, so that differences in accuracy can be attributed to the training
+signal and the content component rather than to model capacity. For evaluation, KuaiRec~\cite{gao2022} showed that \emph{offline}
+results, measured on logged data rather than with live users, depend on which videos the platform
+chose to show, and Ji et
+al.~\cite{ji2020} showed that the standard ``most popular'' baseline ignores \emph{when}
+items were popular, which understates its strength. VK-LSVD~\cite{poslavsky2026} recently released
+40 billion short-video interactions with watch time, several explicit signals, and content
+\emph{embeddings}, numeric vectors that summarize each video's content,
+which makes these questions testable at scale.
+
+\textbf{Goal.} Quantify (i) what watch time adds beyond likes when the model is held fixed,
+(ii) whether a hybrid of collaborative and content scores outperforms each component and a
+recency-aware popularity baseline, and (iii) how performance varies with the amount of history
+a user or video has.
+
+\section{Method}
+\subsection{Data and Problem Formulation}
+We use the \texttt{ur0.01\_ir0.01} subset of VK-LSVD~\cite{poslavsky2026}: 4,044,900 interactions
+between 90,178 users and 125,018 videos over 27 weeks. Only 0.036\% of all possible user--video pairs are observed (the \emph{density}). Each row holds watch time
+(capped at 255\,s), like, dislike, share, and bookmark flags. Video duration and a 64-dimensional
+pretrained content embedding come from the metadata. Data-quality checks found no missing values,
+duplicate rows, or invalid durations. Activity is \emph{long-tailed}, meaning a small share of users and videos accounts for most
+interactions: the median user has 20 interactions and the median video only 3. Likes occur on 2.84\% of views, shares on 0.63\%, bookmarks on 0.11\%,
+and dislikes on 0.03\%. We define watch ratio as watch time divided by duration (median 0.45; 31\% of
+views reach the end). The like rate rises steadily with watch ratio, from 0.36\% for views under 0.1 to
+9.6\% for views above 2, so watch time carries preference information.
+
+Given a user's history up to week $t$, the task is to output a top-10 ranked list of unseen videos
+for week $t{+}1$. We keep the authors' global \emph{temporal split}, which trains on earlier weeks and tests on
+later ones to mimic real deployment: weeks 0--24 for training, week 25 for validation, and week 26 for
+testing. The validation week is used to choose \emph{hyperparameters}, settings fixed before training (here, the hybrid weight described below), with models refit on weeks 0--25.
+\emph{Candidates}, the videos a model may recommend, are those viewed at least once in the last
+history week (13,126 of 123,743 at test).
+The same filter applies to every model. The \emph{ground truth}, the held-out videos counted as correct recommendations, uses two
+labels, identical for all models:
+\emph{explicit} (like, share, or bookmark, without a dislike) and \emph{engaged} (explicit, or watched
+to the end). This gives 2,869 and 22,611 test users. Because the explicit label does not depend on
+watch time, it is the primary label and gives a fair test of watch-time training signals.
+
+\subsection{Models}
+\textbf{Popularity.} We rank videos by all-time views, all-time positive engagement, or positive
+engagement in the last week only.
+
+\textbf{Collaborative filtering.} We use ALS~\cite{hu2008}, minimizing
+$\sum_{u,i} c_{ui}(p_{ui}-\mathbf{x}_u^\top\mathbf{y}_i)^2+\lambda(\|X\|^2+\|Y\|^2)$, where
+$\mathbf{x}_u$ and $\mathbf{y}_i$ are the user and video vectors, $p_{ui}=\mathbb{1}[s_{ui}>0]$ is the
+preference (1 if user $u$ engaged with video $i$), $c_{ui}=1+\alpha_c s_{ui}$ is the confidence, and
+the \emph{regularization} term weighted by $\lambda$ penalizes large vectors to prevent
+\emph{overfitting}, i.e., memorizing the training data instead of generalizing. The training signal
+$s_{ui}$ is one of: \emph{likes}; \emph{watch} (watch ratio if $\geq0.5$, capped at 1);
+\emph{likes+watch}; or \emph{all} (adds shares and bookmarks). A dislike sets $s_{ui}=0$. We solve each
+half-step for all users or videos jointly with three conjugate-gradient steps~\cite{takacs2011}, using
+64 latent factors per vector, $\lambda=0.1$, and 15 iterations. All signals use the same confidence weight, $\alpha_c=20$.
+
+\textbf{Content-based.} A user profile is the signal-weighted mean of the (length-normalized)
+embeddings of watched videos, and candidates are scored by \emph{cosine similarity}, the cosine of
+the angle between two vectors (1 for identical directions, 0 for unrelated ones).
+
+\textbf{Hybrid.} We rescale each user's CF and content scores to the range 0--1 (min-max
+normalization) and combine them as
+$\alpha\,\text{CF}+(1-\alpha)\,\text{content}$, with $\alpha$ tuned on validation.
+
+Users with no training signal under a model receive the last-week popularity ranking. Our primary metric is
+\emph{NDCG@10} (normalized discounted cumulative gain): it rewards placing a user's relevant videos in
+the top 10, gives more credit the closer they are to the top, and is scaled so that 1 is a perfect
+ranking. We also report \emph{Recall@10}, the share of a user's relevant videos that appear in the top
+10; \emph{catalog coverage}, the share of candidate videos recommended to at least one user; and
+\emph{intra-list diversity}, one minus the average cosine similarity between videos in the same list.
+Uncertainty is expressed as 95\% \emph{bootstrap confidence intervals} (CIs): we resample the test
+users with replacement 1,000 times and report the range covering the middle 95\% of the resulting
+averages. Model differences use \emph{paired} bootstrap tests, which compare two models on the same
+users; a difference is called significant when its interval excludes zero. For RQ3, we group test users by their
+number of past interactions and report NDCG@10 per group. We group relevant (user, video) pairs by
+the video's number of past interactions and report the hit rate, the share of pairs where the video
+appears in that user's top 10.
+
+\section{Results}
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  box/.style={draw=black!60, fill=black!4, rounded corners=2pt, align=center,
+              text width=2.25cm, minimum height=1.05cm, font=\scriptsize, inner sep=2pt},
+  arr/.style={-{Stealth[length=4pt]}, black!70, thick},
+  node distance=0.42cm]
+\node[box] (data)  {\textbf{VK-LSVD subset}\\4.04M interactions\\27 weekly files};
+\node[box, right=of data]  (clean) {\textbf{Preprocessing}\\join duration,\\watch ratio, checks};
+\node[box, right=of clean] (split) {\textbf{Temporal split}\\train wk 0--24\\val 25, test 26};
+\node[box, below=0.5cm of split] (sig)  {\textbf{Training signals}\\likes, watch,\\likes+watch, all};
+\node[box, left=of sig]   (models) {\textbf{Models}\\popularity, ALS,\\content, hybrid};
+\node[box, left=of models] (eval)  {\textbf{Evaluation}\\recent candidates,\\NDCG@10, bootstrap};
+\draw[arr] (data) -- (clean);
+\draw[arr] (clean) -- (split);
+\draw[arr] (split) -- (sig);
+\draw[arr] (sig) -- (models);
+\draw[arr] (models) -- (eval);
+\end{tikzpicture}
+\caption{Experimental pipeline. The hybrid weight is tuned on the validation week; final models are
+refit on weeks 0--25 and evaluated once on the test week.}
+\label{fig:pipeline}
+\end{figure}
+
+\textbf{Setup.} Fig.~\ref{fig:pipeline} summarizes the pipeline, implemented as a modular Python
+package with one script per experiment. Table~\ref{tab:results} reports test-week results; ``Pers.''
+is the share of users each model personalizes and ``Cov.'' is catalog coverage.
+
+\begin{table}[t]
+\caption{Test-Week Results}
+\label{tab:results}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lcccrr@{}}
+\toprule
+ & \multicolumn{2}{c}{NDCG@10} & Recall@10 & Pers. & Cov. \\
+Model & Explicit & Engaged & Explicit & (\%) & (\%) \\
+\midrule
+Popularity, all time    & 0.0001 & 0.0019 & 0.0003 & 0 & 0.2 \\
+Popularity, last week   & 0.0183 & 0.0439 & 0.0299 & 0 & 0.1 \\
+\midrule
+ALS: likes              & 0.0280 & 0.0346 & 0.0493 & 78 & 9.2 \\
+ALS: watch              & 0.0352 & 0.0438 & 0.0678 & 99 & 10.6 \\
+ALS: likes + watch      & 0.0365 & 0.0442 & 0.0688 & 99 & 11.7 \\
+ALS: all signals        & 0.0368 & 0.0440 & 0.0693 & 99 & 11.8 \\
+\midrule
+Content (likes + watch) & 0.0062 & 0.0057 & 0.0118 & 99 & 27.7 \\
+\textbf{Hybrid}, $\alpha=0.8$ & \textbf{0.0398} & \textbf{0.0455} & \textbf{0.0743} & 99 & 12.8 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Recency dominates popularity.} Table~\ref{tab:results} shows that all-time popularity is
+nearly useless (NDCG@10 $\le 0.002$), while last-week popularity reaches 0.0183 on explicit labels
+and 0.0439 on engaged labels. Short videos have short lifespans: 10.9\% of relevant test interactions
+(27.2\% at validation) involve videos absent from all history, which no model can rank. Applying the
+same recency filter to the personalized models matters as much. In an \emph{ablation}, an experiment that removes one component to measure its effect, the models
+rank every video seen in history; test NDCG@10 (explicit) falls to 0.0176 for ALS (likes+watch) and 0.0207
+for the hybrid, about half of the filtered values (0.0365 and 0.0398). Without the filter, neither
+model significantly beats last-week popularity on explicit labels (hybrid $-$ popularity: +0.0024,
+[$-$0.0026, 0.0071]), and both lose to it on engaged labels (hybrid $-$ popularity: $-$0.0187,
+[$-$0.0212, $-$0.0164]).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_signal_by_group.pdf}
+\caption{Test NDCG@10 (explicit label) by whether the user liked any video in their history.
+Likes-only ALS cannot personalize never-liked users and falls back to popularity. Whiskers: 95\%
+bootstrap CI.}
+\label{fig:groups}
+\end{figure}
+
+\textbf{What watch time adds (RQ1).} With the ALS model, users, candidates, and labels held fixed,
+adding watch time to likes raises explicit NDCG@10 from 0.0280 to 0.0365. The paired difference is
++0.0085 (95\% CI [0.0035, 0.0139]), and the result replicates on validation (+0.0080, [0.0026,
+0.0140]). Shares and bookmarks add nothing further (0.0368). Fig.~\ref{fig:groups} decomposes the
+gain. For the 22\% of users who never liked a video, likes-only ALS can only fall back to popularity.
+Adding watch time personalizes them, and NDCG@10 nearly triples (0.0096 to 0.0261; +0.0165, [0.0054,
+0.0261]). This supports the hypothesis that watch time is valuable when explicit feedback is
+missing. For users who did like videos, watch time still helps, but less: +0.0062, CI [0.0004,
+0.0123] on test, and not significant on validation (+0.0050, [$-$0.0019, 0.0116]). Watch time
+therefore mainly adds \emph{reach}, with a modest gain in \emph{information}. Under engaged labels,
+ALS (likes+watch) only ties last-week popularity on the test week (+0.0004, [$-$0.0024, 0.0031]),
+although it doubled popularity on the validation week (0.0406 vs.\ 0.0205). Popularity's strength
+on watch-based labels varies from week to week.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_alpha_sweep.pdf}
+\caption{Validation NDCG@10 (explicit label) as the hybrid weight moves from content only ($\alpha=0$)
+to collaborative only ($\alpha=1$). Band: 95\% bootstrap CI.}
+\label{fig:alpha}
+\end{figure}
+
+\textbf{Hybrid vs.\ components (RQ2).} Content alone is weak (validation NDCG@10 0.0093 vs.\ 0.0382
+for CF), but mixing in a small content share helps. The validation optimum is $\alpha=0.8$
+(Fig.~\ref{fig:alpha}). On test, the hybrid beats ALS by +0.0033 (CI [0.0014, 0.0053]) on explicit
+labels and +0.0013 ([0.0006, 0.0020]) on engaged labels, and it beats last-week popularity by +0.0215
+([0.0155, 0.0275]) on explicit labels. On engaged labels, its lead over popularity is not significant
+(+0.0016, [$-$0.0012, 0.0044]). The content model covers the most of the catalog (27.7\%) but has
+low diversity (0.32), because it recommends near-duplicates of past views. The hybrid slightly lowers
+ALS diversity (0.63 vs.\ 0.68) while raising coverage (12.8\% vs.\ 11.7\%).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_history.pdf}
+\caption{Test performance (explicit label) by amount of history. (a) NDCG@10 by the user's
+number of past interactions. (b) Hit rate@10 of relevant videos by the video's number of past
+interactions; 548 further relevant interactions involve brand-new videos that no model can rank.
+Whiskers: 95\% bootstrap CI.}
+
+\label{fig:history}
+\end{figure}
+
+\textbf{Performance by history (RQ3).} Fig.~\ref{fig:history}(a) shows that personalized accuracy
+does not grow with user history. It peaks for users with 6--20 past interactions (ALS 0.0552,
+hybrid 0.0577) and falls for the heaviest users (100+: 0.0250 and 0.0278). Popularity stays near
+0.02 throughout, so its relative standing improves as activity rises. For users with 100+
+interactions, ALS no longer beats popularity on explicit labels (+0.0038, [$-$0.0044, 0.0113]). On
+engaged labels popularity wins outright (0.0523 vs.\ 0.0319). One likely cause is that ALS weights
+26 weeks of history equally, so heavy users' profiles are dominated by stale interests. The hybrid
+helps most at the other extreme. For users with only 1--5 interactions, it improves on ALS by
++0.0147 (CI [0.0018, 0.0311]; 0.0423 vs.\ 0.0275). This supports the proposal's hypothesis that
+content helps limited-history users, though this group is small ($n=114$).
+
+The video side, in Fig.~\ref{fig:history}(b), shows a sharp popularity divide. For relevant videos
+with 20 or fewer past interactions (15\% of relevant pairs), ALS, the hybrid, and popularity
+achieve a hit rate of exactly zero. Only the content model reaches them (1.6--2.5\%). Hit rates for
+ALS and the hybrid climb to 0.15--0.16 for videos with 500+ interactions. Collaborative filtering is
+thus heavily biased toward already-popular videos. The global weight $\alpha=0.8$ is high enough to
+suppress the content model's long-tail candidates, which motivates weighting that adapts to each
+video's history.
+
+\section{Conclusion}
+This project set out to answer three questions on 4.04 million VK-LSVD interactions.
+(i)~Watch time adds substantial value beyond likes: it raised test NDCG@10 by 30\% (0.0280 to
+0.0365), chiefly by personalizing the 22\% of users who never like videos, whose NDCG@10 nearly
+tripled; for users who do like videos, the gain was smaller and less certain. (ii)~The hybrid with
+20\% content weight was the best model (NDCG@10 0.0398), a small but significant improvement over
+ALS (+0.0033) and more than twice last-week popularity, even though content alone was weak.
+(iii)~Performance depends strongly on history: the hybrid helped users with 1--5 interactions most
+(+0.0147 over ALS), heavy users were served about as well by popularity, and videos with 20 or fewer
+interactions were reachable only through content. Across all three questions, recency was decisive:
+without restricting candidates to videos in circulation, personalized accuracy roughly halved and
+lost its advantage over last-week popularity. The study has several limitations.
+Logged data reflect the platform's existing exposure policy~\cite{gao2022}, so offline gains do not
+establish online impact. The explicit test set is small (2,869 users), and 11--27\% of relevant
+interactions involve brand-new videos that our models cannot rank. Only the hybrid weight $\alpha$ was tuned; ALS hyperparameters, including $\alpha_c$, were fixed across signals. Future work includes recency-weighted training, a hybrid weight that adapts to user and video history, and content-based ranking of brand-new videos.
+
+\begin{thebibliography}{1}
+
+\bibitem{hu2008}
+Y.~Hu, Y.~Koren, and C.~Volinsky, ``Collaborative filtering for implicit feedback datasets,'' in
+\emph{Proc. 8th IEEE Int. Conf. Data Mining (ICDM)}, 2008, pp. 263--272.
+
+\bibitem{takacs2011}
+G.~Tak\'acs, I.~Pil\'aszy, and D.~Tikk, ``Applications of the conjugate gradient method for implicit
+feedback collaborative filtering,'' in \emph{Proc. 5th ACM Conf. Recommender Systems (RecSys)}, 2011,
+pp. 297--300.
+
+\bibitem{rendle2022}
+S.~Rendle, W.~Krichene, L.~Zhang, and Y.~Koren, ``Revisiting the performance of iALS on item
+recommendation benchmarks,'' in \emph{Proc. 16th ACM Conf. Recommender Systems (RecSys)}, 2022,
+pp. 427--435.
+
+\bibitem{covington2016}
+P.~Covington, J.~Adams, and E.~Sargin, ``Deep neural networks for YouTube recommendations,'' in
+\emph{Proc. 10th ACM Conf. Recommender Systems (RecSys)}, 2016, pp. 191--198.
+
+\bibitem{yi2014}
+X.~Yi, L.~Hong, E.~Zhong, N.~N.~Liu, and S.~Rajan, ``Beyond clicks: Dwell time for
+personalization,'' in \emph{Proc. 8th ACM Conf. Recommender Systems (RecSys)}, 2014, pp. 113--120.
+
+\bibitem{zhan2022}
+R.~Zhan \emph{et al.}, ``Deconfounding duration bias in watch-time prediction for video
+recommendation,'' in \emph{Proc. 28th ACM SIGKDD Conf. Knowledge Discovery and Data Mining (KDD)},
+2022, pp. 4472--4481.
+
+\bibitem{kang2018}
+W.-C.~Kang and J.~McAuley, ``Self-attentive sequential recommendation,'' in \emph{Proc. IEEE Int.
+Conf. Data Mining (ICDM)}, 2018, pp. 197--206.
+
+\bibitem{sun2019}
+F.~Sun \emph{et al.}, ``BERT4Rec: Sequential recommendation with bidirectional encoder
+representations from transformer,'' in \emph{Proc. 28th ACM Int. Conf. Information and Knowledge
+Management (CIKM)}, 2019, pp. 1441--1450.
+
+\bibitem{gao2022}
+C.~Gao, S.~Li, W.~Lei, J.~Chen, B.~Li, P.~Jiang, X.~He, J.~Mao, and T.-S.~Chua, ``KuaiRec: A
+fully-observed dataset and insights for evaluating recommender systems,'' in \emph{Proc. 31st ACM Int.
+Conf. Information \& Knowledge Management (CIKM)}, 2022, pp. 540--550.
+
+\bibitem{ji2020}
+Y.~Ji, A.~Sun, J.~Zhang, and C.~Li, ``A re-visit of the popularity baseline in recommender systems,''
+in \emph{Proc. 43rd Int. ACM SIGIR Conf. Research and Development in Information Retrieval}, 2020,
+pp. 1749--1752.
+
+\bibitem{poslavsky2026}
+A.~Poslavsky, A.~D'yakonov, Y.~Dorn, and A.~Zimovnov, ``VK-LSVD: A large-scale industrial dataset
+for short-video recommendation,'' in \emph{Proc. ACM Web Conf. (WWW)}, 2026, pp. 8657--8660.
+
+\end{thebibliography}
+
+\end{document}

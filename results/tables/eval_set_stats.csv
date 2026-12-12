@@ -1,0 +1,5 @@
+stage,relevance,relevant_rows,relevant_rows_new_user,relevant_rows_cold_item,relevant_rows_seen_before,eval_users,eval_pairs,candidate_videos,catalog_videos,eval_pairs_outside_candidates,cold_video_share_of_relevant_rows,outside_candidates_share_of_eval_pairs
+val,explicit,5911,21,1609,0,2815,4281,12435,120415,286,0.2722,0.0668
+val,engaged,54332,210,15080,0,21140,39042,12435,120415,1700,0.2776,0.0435
+test,explicit,5037,31,548,0,2869,4458,13126,123743,267,0.1088,0.0599
+test,engaged,47204,176,4619,0,22611,42409,13126,123743,1670,0.0979,0.0394
